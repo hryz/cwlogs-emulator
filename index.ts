@@ -1,125 +1,87 @@
 import {Database} from "bun:sqlite";
+import {
+    createLogGroupHeader,
+    type CreateLogGroupRequest,
+    createLogStreamHeader,
+    type CreateLogStreamRequest,
+    type EmptyResponse,
+    getQueryResultsHeader,
+    type GetQueryResultsRequest,
+    type GetQueryResultsResponse,
+    putLogEventsHeader,
+    type PutLogEventsRequest,
+    type PutLogEventsResponse,
+    startQueryHeader,
+    type StartQueryRequest,
+    type StartQueryResponse,
+    stopQueryHeader,
+    type StopQueryRequest,
+    type StopQueryResponse
+} from "./models.ts";
 
-const startQueryHeader = "Logs_20140328.StartQuery"
-
-interface StartQueryRequest {
-    startTime: number
-    endTime: number,
-    queryString: string,
-    limit?: number,
-    logGroupIdentifiers?: [string],
-    logGroupName?: string,
-    logGroupNames?: [string],
-    queryLanguage?: string,
-}
-
-interface StartQueryResponse {
-    queryId: string
-}
-
-const stopQueryHeader = "Logs_20140328.StopQuery"
-
-interface StopQueryRequest {
-    queryId: string
-}
-
-interface StopQueryResponse {
-    success: boolean
-}
-
-const getQueryResultsHeader = "Logs_20140328.GetQueryResults"
-
-interface GetQueryResultsRequest {
-    queryId: string
-}
-
-type QueryStatus = "Scheduled" | "Running" | "Complete" | "Failed" | "Cancelled" | "Timeout" | "Unknown"
-
-interface GetQueryResultsResponse {
-    encryptionKey?: string,
-    queryLanguage?: string,
-    results: { field: string, value: string }[][],
-    statistics: {
-        bytesScanned: number,
-        estimatedBytesSkipped?: number,
-        estimatedRecordsSkipped?: number,
-        logGroupsScanned?: number,
-        recordsMatched: number,
-        recordsScanned: number
-    },
-    status: QueryStatus
-}
-
-const createLogGroupHeader = "Logs_20140328.CreateLogGroup"
-
-interface CreateLogGroupRequest {
-    logGroupName: string,
-    deletionProtectionEnabled?: boolean,
-    kmsKeyId?: string,
-    logGroupClass?: string,
-    tags?: { string: string }
-}
-
-interface EmptyResponse {
-}
-
-const createLogStreamHeader = "Logs_20140328.CreateLogStream"
-
-interface CreateLogStreamRequest {
-    logGroupName: string,
-    logStreamName: string
-}
-
-const putLogEventsHeader = "Logs_20140328.PutLogEvents"
-
-interface PutLogEventsRequest {
-    entity?: {
-        attributes: {
-            string: string
-        },
-        keyAttributes: {
-            string: string
-        }
-    },
-    logEvents: [
-        {
-            message: string,
-            timestamp: number
-        }
-    ],
-    logGroupName: string,
-    logStreamName: string,
-    sequenceToken: string
-}
-
-interface PutLogEventsResponse {
-    nextSequenceToken: string,
-    rejectedEntityInfo?: {
-        errorType: string
-    },
-    rejectedLogEventsInfo?: {
-        expiredLogEventEndIndex: number,
-        tooNewLogEventStartIndex: number,
-        tooOldLogEventEndIndex: number
-    }
-}
 
 function uuid() {
     return Bun.randomUUIDv7().toString();
 }
 
+const db = new Database("mydb.sqlite", {strict: true, create: true});
+
+// language=SQL format=false
+db.run(`CREATE TABLE IF NOT EXISTS logs
+(
+    id        INTEGER PRIMARY KEY,
+    log_group TEXT    NOT NULL,
+    timestamp INTEGER NOT NULL,
+    message   TEXT    NOT NULL
+);`);
+
+db.run(`CREATE INDEX IF NOT EXISTS idx ON logs (log_group, timestamp)`)
+
+// language=SQL format=false
+db.run(`CREATE TABLE IF NOT EXISTS queries
+(
+    id           TEXT PRIMARY KEY,
+    log_group    TEXT    NOT NULL,
+    start_time   INTEGER NOT NULL,
+    end_time     INTEGER NOT NULL,
+    query_string TEXT    NOT NULL,
+    status       TEXT    NOT NULL
+);`)
+
+interface Log {
+    log_group: string,
+    timestamp: number,
+    message: string
+}
+
+interface Query {
+    id: string,
+    log_group: string,
+    start_time: number,
+    end_time: number,
+    query_string: string,
+    status: string
+}
+
+
 const handlers = {
     //write
-    [createLogGroupHeader]: (req: CreateLogGroupRequest): EmptyResponse => {
-        console.log(req.logGroupName)
-        return {}
-    },
-    [createLogStreamHeader]: (req: CreateLogStreamRequest): EmptyResponse => {
-        console.log(req.logGroupName, req.logStreamName)
-        return {}
-    },
+    [createLogGroupHeader]: (req: CreateLogGroupRequest): EmptyResponse => ({}),
+    [createLogStreamHeader]: (req: CreateLogStreamRequest): EmptyResponse => ({}),
     [putLogEventsHeader]: (req: PutLogEventsRequest): PutLogEventsResponse => {
-        console.log(req.logGroupName, req.logStreamName, req.logEvents)
+        const insert = db.prepare(`INSERT INTO logs (log_group, timestamp, message)
+                                   VALUES (?, ?, ?)`)
+        const insertMany = db.transaction((logs: Log[]) => {
+            for (const log of logs) {
+                insert.run(log.log_group, log.timestamp, log.message);
+            }
+        })
+        insertMany(req.logEvents.map(e => ({
+            log_group: req.logGroupName,
+            timestamp: e.timestamp,
+            message: e.message
+        })))
+
         return {
             nextSequenceToken: uuid()
         }
@@ -127,30 +89,43 @@ const handlers = {
 
     // read
     [startQueryHeader]: (req: StartQueryRequest): StartQueryResponse => {
-        return {
-            queryId: uuid()
-        }
+        const id = uuid()
+        const group = req.logGroupName ?? req.logGroupNames?.[0] ?? req.logGroupIdentifiers?.[0] ?? "unknown";
+        db.run(`INSERT INTO queries (id, log_group, start_time, end_time, query_string, status)
+                VALUES (?, ?, ?, ?, ?, ?)`,
+            [id, group, req.startTime, req.endTime, req.queryString, "Scheduled"])
+        return {queryId: id}
     },
     [stopQueryHeader]: (req: StopQueryRequest): StopQueryResponse => {
+        db.run(`DELETE
+                FROM queries
+                WHERE id = ?`, [req.queryId])
         return {
             success: true
         }
     },
     [getQueryResultsHeader]: (req: GetQueryResultsRequest): GetQueryResultsResponse => {
+        // todo: insert latency into status changes: return `scheduled/running` if timestamp - now is < desired latency
+        const query = db.prepare(`SELECT *
+                                  FROM queries
+                                  WHERE id = ?`).get(req.queryId) as Query | undefined
+        if (!query) {
+            throw new Error("Query not found")
+        }
+        // todo query parser, for now return all by time range and log group
+        const logs = db.query(`SELECT *
+                               FROM logs
+                               WHERE log_group = ? AND timestamp BETWEEN ? AND ?
+                               ORDER BY timestamp ASC`)
+            .all(query.log_group, query.start_time, query.end_time) as Log[]
+
         return {
             status: "Complete",
-            results: [
-                [
-                    {field: "@timestamp", value: new Date().toISOString()},
-                    {field: "@message", value: "message 1"},
-                    {field: "@ptr", value: uuid()},
-                ],
-                [
-                    {field: "@timestamp", value: new Date().toISOString()},
-                    {field: "@message", value: "message 2"},
-                    {field: "@ptr", value: uuid()},
-                ]
-            ],
+            results: logs.map(log => [
+                {field: "@timestamp", value: log.timestamp.toString()},
+                {field: "@message", value: log.message},
+                {field: "@ptr", value: uuid()}
+            ]),
             statistics: {
                 bytesScanned: 0,
                 recordsMatched: 0,
@@ -183,11 +158,3 @@ const server = Bun.serve({
 });
 
 console.log(`Server running at ${server.url}`);
-
-
-// todo add support for sqlite (store logs in tables per log group/stream, query them with sql, maybe index by timestamp)
-// https://bun.com/docs/runtime/sqlite#sqlite
-const db = new Database(":memory:", {strict: true});
-// parameters, either `?` for positional or `:name`/`@name`/`$name` for named ones
-const queryResults = db.query("SELECT $message;").all({message: "Hello world"});
-console.log(queryResults);
