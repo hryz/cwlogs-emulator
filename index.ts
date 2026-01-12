@@ -18,6 +18,7 @@ import {
     type StopQueryRequest,
     type StopQueryResponse
 } from "./models.ts";
+import {executeQuery} from "./parser.ts";
 
 
 function uuid() {
@@ -45,7 +46,9 @@ db.run(`CREATE TABLE IF NOT EXISTS queries
     start_time   INTEGER NOT NULL,
     end_time     INTEGER NOT NULL,
     query_string TEXT    NOT NULL,
-    status       TEXT    NOT NULL
+    sql_query    TEXT,
+    status       TEXT    NOT NULL,
+    created_at   INTEGER NOT NULL
 );`)
 
 interface Log {
@@ -60,7 +63,15 @@ interface Query {
     start_time: number,
     end_time: number,
     query_string: string,
-    status: string
+    sql_query: string | null,
+    status: string,
+    created_at: number
+}
+
+// Latency configuration for query lifecycle emulation (in milliseconds)
+const QUERY_LATENCY = {
+    scheduledDurationMs: parseInt(process.env.QUERY_SCHEDULED_MS ?? "100"),
+    runningDurationMs: parseInt(process.env.QUERY_RUNNING_MS ?? "200"),
 }
 
 
@@ -91,9 +102,10 @@ const handlers = {
     [startQueryHeader]: (req: StartQueryRequest): StartQueryResponse => {
         const id = uuid()
         const group = req.logGroupName ?? req.logGroupNames?.[0] ?? req.logGroupIdentifiers?.[0] ?? "unknown";
-        db.run(`INSERT INTO queries (id, log_group, start_time, end_time, query_string, status)
-                VALUES (?, ?, ?, ?, ?, ?)`,
-            [id, group, req.startTime, req.endTime, req.queryString, "Scheduled"])
+        const createdAt = Date.now()
+        db.run(`INSERT INTO queries (id, log_group, start_time, end_time, query_string, sql_query, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [id, group, req.startTime, req.endTime, req.queryString, null, "Scheduled", createdAt])
         return {queryId: id}
     },
     [stopQueryHeader]: (req: StopQueryRequest): StopQueryResponse => {
@@ -105,31 +117,51 @@ const handlers = {
         }
     },
     [getQueryResultsHeader]: (req: GetQueryResultsRequest): GetQueryResultsResponse => {
-        // todo: insert latency into status changes: return `scheduled/running` if timestamp - now is < desired latency
         const query = db.prepare(`SELECT *
                                   FROM queries
                                   WHERE id = ?`).get(req.queryId) as Query | undefined
         if (!query) {
             throw new Error("Query not found")
         }
-        // todo query parser, for now return all by time range and log group
-        const logs = db.query(`SELECT *
-                               FROM logs
-                               WHERE log_group = ? AND timestamp BETWEEN ? AND ?
-                               ORDER BY timestamp ASC`)
-            .all(query.log_group, query.start_time, query.end_time) as Log[]
+
+        // Query lifecycle emulation: check elapsed time to determine status
+        const elapsed = Date.now() - query.created_at
+
+        if (elapsed < QUERY_LATENCY.scheduledDurationMs) {
+            return {
+                status: "Scheduled",
+                results: [],
+                statistics: { bytesScanned: 0, recordsMatched: 0, recordsScanned: 0 },
+            }
+        }
+
+        if (elapsed < QUERY_LATENCY.scheduledDurationMs + QUERY_LATENCY.runningDurationMs) {
+            return {
+                status: "Running",
+                results: [],
+                statistics: { bytesScanned: 0, recordsMatched: 0, recordsScanned: 0 },
+            }
+        }
+
+        // Query is complete - execute and return results using the query parser
+        const results = executeQuery(
+            query.query_string,
+            {
+                logGroup: query.log_group,
+                startTime: query.start_time,
+                endTime: query.end_time,
+            },
+            db
+        )
 
         return {
             status: "Complete",
-            results: logs.map(log => [
-                {field: "@timestamp", value: log.timestamp.toString()},
-                {field: "@message", value: log.message},
-                {field: "@ptr", value: uuid()}
-            ]),
+            results,
             statistics: {
-                bytesScanned: 0,
-                recordsMatched: 0,
-                recordsScanned: 0,
+                bytesScanned: results.reduce((acc, row) =>
+                    acc + row.reduce((s, f) => s + f.value.length, 0), 0),
+                recordsMatched: results.length,
+                recordsScanned: results.length,
             },
         }
     },

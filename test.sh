@@ -1,34 +1,93 @@
-# write side
-aws logs put-log-events \
---log-group-name log-group-1 \
---log-stream-name log-stream1 \
---endpoint-url http://localhost:3000 \
---log-events \
-timestamp=1587488531000,message=hello1 \
-timestamp=1587488532000,message=hello2 \
-timestamp=1587488533000,message=hello3
+#!/bin/bash
+# CloudWatch Logs Insights Emulator - Integration Tests
+# Run: bash test.sh
 
+ENDPOINT="http://localhost:3000"
+
+echo "=== WRITE OPERATIONS ==="
+
+echo "--- Creating log group ---"
 aws logs create-log-group \
---log-group-name logs-123 \
---endpoint-url http://localhost:3000
+  --log-group-name log-group-1 \
+  --endpoint-url $ENDPOINT
 
+echo "--- Creating log stream ---"
 aws logs create-log-stream \
---log-group-name logs123 \
---log-stream-name stream-1 \
---endpoint-url http://localhost:3000
+  --log-group-name log-group-1 \
+  --log-stream-name stream-1 \
+  --endpoint-url $ENDPOINT
 
-# read side
-aws logs start-query \
---start-time 1587488531000 \
---end-time 1587488533000 \
---log-group-name log-group-1 \
---query-string "fields @message, @timestamp | sort @timestamp asc | limit 100" \
---endpoint-url http://localhost:3000
+echo "--- Putting log events ---"
+aws logs put-log-events \
+  --log-group-name log-group-1 \
+  --log-stream-name stream-1 \
+  --endpoint-url $ENDPOINT \
+  --log-events \
+  timestamp=1587488531000,message=hello1 \
+  timestamp=1587488532000,message="hello2 with error" \
+  timestamp=1587488533000,message=hello3 \
+  timestamp=1587488534000,message="ERROR: connection failed" \
+  timestamp=1587488535000,message="WARNING: slow query"
 
-aws logs get-query-results \
---query-id 019b8cb8-b08e-7000-bc35-21bafec611c5 \
---endpoint-url http://localhost:3000
+echo ""
+echo "=== READ OPERATIONS ==="
 
-aws logs stop-query \
---query-id 019b8cac-88a0-7000-9165-fbcb9dd6b56f \
---endpoint-url http://localhost:3000
+# Helper function to run query and wait for results
+run_query() {
+  local name="$1"
+  local query_string="$2"
+  echo ""
+  echo "--- $name ---"
+  QUERY_ID=$(aws logs start-query \
+    --start-time 1587488530000 \
+    --end-time 1587488540000 \
+    --log-group-name log-group-1 \
+    --query-string "$query_string" \
+    --endpoint-url $ENDPOINT \
+    --output text --query queryId)
+  sleep 0.5
+  aws logs get-query-results --query-id $QUERY_ID --endpoint-url $ENDPOINT | jq -c '{status, count: (.results | length), messages: [.results[] | .[0].value]}'
+}
+
+# Basic queries
+run_query "All logs" "fields @message"
+run_query "Selected fields" "fields @message, @timestamp"
+run_query "Sort descending" "fields @message | sort @timestamp desc"
+run_query "Limit results" "fields @message | limit 2"
+
+# Filter operators
+run_query "Filter with like" 'fields @message | filter @message like "error"'
+run_query "Filter with not like" 'fields @message | filter @message not like "error"'
+run_query "Filter with equality" "fields @message | filter @timestamp = 1587488531000"
+run_query "Filter with greater than" "fields @message | filter @timestamp > 1587488533000"
+run_query "Filter with regex" 'fields @message | filter @message =~ /hello.*/'
+run_query "Filter with IN" "fields @message | filter @timestamp in [1587488531000, 1587488533000]"
+
+# Logical operators
+run_query "Filter with AND" 'fields @message | filter @message like "hello" and @timestamp >= 1587488532000'
+run_query "Filter with OR" 'fields @message | filter @message like "ERROR" or @message like "WARNING"'
+
+# Combined clauses
+run_query "Filter + Sort + Limit" 'fields @message, @timestamp | filter @message like "hello" | sort @timestamp desc | limit 2'
+
+echo ""
+echo "=== LIFECYCLE EMULATION ==="
+echo "Start the server with: QUERY_SCHEDULED_MS=500 QUERY_RUNNING_MS=500 bun run index.ts"
+echo "Then run this to see lifecycle transitions:"
+echo '  QUERY_ID=$(aws logs start-query --start-time 1587488530000 --end-time 1587488540000 --log-group-name log-group-1 --query-string "fields @message" --endpoint-url '$ENDPOINT' --output text --query queryId)'
+echo '  aws logs get-query-results --query-id $QUERY_ID --endpoint-url '$ENDPOINT' | jq .status  # Should show Scheduled/Running'
+echo '  sleep 1.2'
+echo '  aws logs get-query-results --query-id $QUERY_ID --endpoint-url '$ENDPOINT' | jq .status  # Should show Complete'
+
+echo ""
+echo "=== STOP QUERY ==="
+QUERY_ID=$(aws logs start-query \
+  --start-time 1587488530000 \
+  --end-time 1587488540000 \
+  --log-group-name log-group-1 \
+  --query-string "fields @message" \
+  --endpoint-url $ENDPOINT \
+  --output text --query queryId)
+echo "Started query: $QUERY_ID"
+aws logs stop-query --query-id $QUERY_ID --endpoint-url $ENDPOINT
+echo "Query stopped successfully"
