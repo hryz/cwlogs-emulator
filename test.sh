@@ -11,13 +11,18 @@ aws logs create-log-group \
   --log-group-name log-group-1 \
   --endpoint-url $ENDPOINT
 
-echo "--- Creating log stream ---"
+echo "--- Creating log streams ---"
 aws logs create-log-stream \
   --log-group-name log-group-1 \
   --log-stream-name stream-1 \
   --endpoint-url $ENDPOINT
 
-echo "--- Putting log events ---"
+aws logs create-log-stream \
+  --log-group-name log-group-1 \
+  --log-stream-name stream-2 \
+  --endpoint-url $ENDPOINT
+
+echo "--- Putting log events to stream-1 ---"
 aws logs put-log-events \
   --log-group-name log-group-1 \
   --log-stream-name stream-1 \
@@ -25,7 +30,14 @@ aws logs put-log-events \
   --log-events \
   timestamp=1587488531000,message=hello1 \
   timestamp=1587488532000,message="hello2 with error" \
-  timestamp=1587488533000,message=hello3 \
+  timestamp=1587488533000,message=hello3
+
+echo "--- Putting log events to stream-2 ---"
+aws logs put-log-events \
+  --log-group-name log-group-1 \
+  --log-stream-name stream-2 \
+  --endpoint-url $ENDPOINT \
+  --log-events \
   timestamp=1587488534000,message="ERROR: connection failed" \
   timestamp=1587488535000,message="WARNING: slow query"
 
@@ -69,6 +81,49 @@ run_query "Filter with OR" 'fields @message | filter @message like "ERROR" or @m
 
 # Combined clauses
 run_query "Filter + Sort + Limit" 'fields @message, @timestamp | filter @message like "hello" | sort @timestamp desc | limit 2'
+
+echo ""
+echo "=== LOG STREAM QUERIES ==="
+
+# Helper function to run query and show logStream field
+run_query_with_stream() {
+  local name="$1"
+  local query_string="$2"
+  echo ""
+  echo "--- $name ---"
+  QUERY_ID=$(aws logs start-query \
+    --start-time 1587488530000 \
+    --end-time 1587488540000 \
+    --log-group-name log-group-1 \
+    --query-string "$query_string" \
+    --endpoint-url $ENDPOINT \
+    --output text --query queryId)
+  sleep 0.5
+  aws logs get-query-results --query-id $QUERY_ID --endpoint-url $ENDPOINT | jq -c '{status, count: (.results | length), data: [.results[] | {message: .[0].value, stream: .[1].value}]}'
+}
+
+run_query_with_stream "Query @logStream field" "fields @message, @logStream"
+run_query_with_stream "Filter by @logStream (stream-1)" 'fields @message, @logStream | filter @logStream = "stream-1"'
+run_query_with_stream "Filter by @logStream (stream-2)" 'fields @message, @logStream | filter @logStream = "stream-2"'
+
+echo ""
+echo "=== ERROR HANDLING ==="
+
+echo ""
+echo "--- ResourceNotFoundException (non-existent query) ---"
+aws logs get-query-results --query-id "non-existent-query-id" --endpoint-url $ENDPOINT 2>&1 | grep -o "ResourceNotFoundException" && echo "PASS: Got expected error" || echo "FAIL: Did not get expected error"
+
+echo ""
+echo "--- MalformedQueryException (invalid syntax) ---"
+QUERY_ID=$(aws logs start-query \
+  --start-time 1587488530000 \
+  --end-time 1587488540000 \
+  --log-group-name log-group-1 \
+  --query-string "fields @message ^^^" \
+  --endpoint-url $ENDPOINT \
+  --output text --query queryId 2>&1)
+sleep 0.5
+aws logs get-query-results --query-id $QUERY_ID --endpoint-url $ENDPOINT 2>&1 | grep -o "MalformedQueryException" && echo "PASS: Got expected error" || echo "FAIL: Did not get expected error"
 
 echo ""
 echo "=== LIFECYCLE EMULATION ==="

@@ -516,7 +516,17 @@ interface QueryContext {
     endTime: number
 }
 
-function mapField(field: string): string {
+// Known built-in CloudWatch Logs fields
+const KNOWN_FIELDS = new Set(['@message', '@timestamp', '@log', '@logStream', '@ptr'])
+
+export class InvalidFieldError extends Error {
+    constructor(public field: string) {
+        super(`Unknown field: ${field}`)
+        this.name = 'InvalidFieldError'
+    }
+}
+
+function mapField(field: string, validate = false): string {
     // Map CW fields to SQLite columns
     switch (field) {
         case '@message':
@@ -525,9 +535,16 @@ function mapField(field: string): string {
             return 'timestamp'
         case '@log':
             return 'log_group'
+        case '@logStream':
+            return 'log_stream'
+        case '@ptr':
+            return 'id'
         default:
-            // For custom fields, try to extract from JSON message
+            // For custom fields starting with @, validate if enabled
             if (field.startsWith('@')) {
+                if (validate && !KNOWN_FIELDS.has(field)) {
+                    throw new InvalidFieldError(field)
+                }
                 return field.slice(1)
             }
             // Custom field - extract from JSON if message is JSON

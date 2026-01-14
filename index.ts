@@ -18,7 +18,44 @@ import {
     type StopQueryRequest,
     type StopQueryResponse
 } from "./models.ts";
-import {executeQuery} from "./parser.ts";
+import {executeQuery, InvalidFieldError} from "./parser.ts";
+
+// AWS CloudWatch Logs API error types
+class AWSError extends Error {
+    constructor(
+        public readonly type: string,
+        message: string,
+        public readonly statusCode: number = 400
+    ) {
+        super(message)
+        this.name = type
+    }
+
+    toJSON() {
+        return {
+            __type: this.type,
+            message: this.message
+        }
+    }
+}
+
+class MalformedQueryException extends AWSError {
+    constructor(message: string) {
+        super('MalformedQueryException', message, 400)
+    }
+}
+
+class ResourceNotFoundException extends AWSError {
+    constructor(message: string) {
+        super('ResourceNotFoundException', message, 400)
+    }
+}
+
+class InvalidParameterException extends AWSError {
+    constructor(message: string) {
+        super('InvalidParameterException', message, 400)
+    }
+}
 
 
 function uuid() {
@@ -30,13 +67,14 @@ const db = new Database("mydb.sqlite", {strict: true, create: true});
 // language=SQL format=false
 db.run(`CREATE TABLE IF NOT EXISTS logs
 (
-    id        INTEGER PRIMARY KEY,
-    log_group TEXT    NOT NULL,
-    timestamp INTEGER NOT NULL,
-    message   TEXT    NOT NULL
+    id         INTEGER PRIMARY KEY,
+    log_group  TEXT    NOT NULL,
+    log_stream TEXT    NOT NULL,
+    timestamp  INTEGER NOT NULL,
+    message    TEXT    NOT NULL
 );`);
 
-db.run(`CREATE INDEX IF NOT EXISTS idx ON logs (log_group, timestamp)`)
+db.run(`CREATE INDEX IF NOT EXISTS idx ON logs (log_group, log_stream, timestamp)`)
 
 // language=SQL format=false
 db.run(`CREATE TABLE IF NOT EXISTS queries
@@ -53,6 +91,7 @@ db.run(`CREATE TABLE IF NOT EXISTS queries
 
 interface Log {
     log_group: string,
+    log_stream: string,
     timestamp: number,
     message: string
 }
@@ -80,15 +119,16 @@ const handlers = {
     [createLogGroupHeader]: (req: CreateLogGroupRequest): EmptyResponse => ({}),
     [createLogStreamHeader]: (req: CreateLogStreamRequest): EmptyResponse => ({}),
     [putLogEventsHeader]: (req: PutLogEventsRequest): PutLogEventsResponse => {
-        const insert = db.prepare(`INSERT INTO logs (log_group, timestamp, message)
-                                   VALUES (?, ?, ?)`)
+        const insert = db.prepare(`INSERT INTO logs (log_group, log_stream, timestamp, message)
+                                   VALUES (?, ?, ?, ?)`)
         const insertMany = db.transaction((logs: Log[]) => {
             for (const log of logs) {
-                insert.run(log.log_group, log.timestamp, log.message);
+                insert.run(log.log_group, log.log_stream, log.timestamp, log.message);
             }
         })
         insertMany(req.logEvents.map(e => ({
             log_group: req.logGroupName,
+            log_stream: req.logStreamName,
             timestamp: e.timestamp,
             message: e.message
         })))
@@ -121,7 +161,7 @@ const handlers = {
                                   FROM queries
                                   WHERE id = ?`).get(req.queryId) as Query | undefined
         if (!query) {
-            throw new Error("Query not found")
+            throw new ResourceNotFoundException(`Query with id '${req.queryId}' does not exist.`)
         }
 
         // Query lifecycle emulation: check elapsed time to determine status
@@ -167,23 +207,66 @@ const handlers = {
     },
 }
 
+function makeResponseHeaders() {
+    return {
+        "x-amzn-RequestId": uuid(),
+        "Content-Type": "application/x-amz-json-1.1",
+        "Date": new Date().toUTCString()
+    }
+}
+
 const server = Bun.serve({
     routes: {
         "/": {
             POST: async req => {
                 const header = req.headers.get("x-amz-target")
                 if (!header || !(header in handlers)) {
-                    return Response.json({message: "Not found"}, {status: 404})
+                    return Response.json({
+                        __type: "UnknownOperationException",
+                        message: "Unknown operation"
+                    }, {status: 404, headers: makeResponseHeaders()})
                 }
                 const handler = handlers[header as keyof typeof handlers]
-                const response = handler(await req.json() as any)
-                return Response.json(response, {
-                    headers: {
-                        "x-amzn-RequestId": uuid(),
-                        "Content-Type": "application/x-amz-json-1.1",
-                        "Date": new Date().toUTCString()
+
+                try {
+                    const response = handler(await req.json() as any)
+                    return Response.json(response, {headers: makeResponseHeaders()});
+                } catch (error) {
+                    // Handle known AWS-style errors
+                    if (error instanceof AWSError) {
+                        return Response.json(error.toJSON(), {
+                            status: error.statusCode,
+                            headers: makeResponseHeaders()
+                        })
                     }
-                });
+
+                    // Handle parser errors (invalid field, malformed query)
+                    if (error instanceof InvalidFieldError) {
+                        const awsError = new MalformedQueryException(
+                            `Unknown field in query: ${error.field}`
+                        )
+                        return Response.json(awsError.toJSON(), {
+                            status: 400,
+                            headers: makeResponseHeaders()
+                        })
+                    }
+
+                    // Handle generic parse errors as MalformedQueryException
+                    if (error instanceof Error && (
+                        error.message.includes('Unexpected') ||
+                        error.message.includes('Expected') ||
+                        error.message.includes('Unknown operator')
+                    )) {
+                        const awsError = new MalformedQueryException(error.message)
+                        return Response.json(awsError.toJSON(), {
+                            status: 400,
+                            headers: makeResponseHeaders()
+                        })
+                    }
+
+                    // Re-throw unknown errors (will result in 500)
+                    throw error
+                }
             },
         },
     },

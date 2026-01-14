@@ -29,6 +29,7 @@ The emulator supports a subset of CloudWatch Logs Insights syntax:
 - `@message` - Log message content
 - `@timestamp` - Log timestamp (milliseconds)
 - `@log` - Log group name
+- `@logStream` - Log stream name
 - `@ptr` - Unique pointer to log record
 
 **Filter Operators:**
@@ -107,8 +108,18 @@ aws logs stop-query --query-id $QUERY_ID --endpoint-url $ENDPOINT
 
 Logs are persisted in SQLite (`mydb.sqlite`) with the following schema:
 
-- `logs` table: stores log events with `log_group`, `timestamp`, and `message`
+- `logs` table: stores log events with `log_group`, `log_stream`, `timestamp`, and `message`
 - `queries` table: tracks query lifecycle and metadata
+
+## Error Handling
+
+The emulator returns AWS-compatible error responses:
+
+| Error Type | HTTP Status | Description |
+|------------|-------------|-------------|
+| `ResourceNotFoundException` | 400 | Query ID does not exist |
+| `MalformedQueryException` | 400 | Invalid query syntax |
+| `UnknownOperationException` | 404 | Unsupported API operation |
 
 ## Limitations
 
@@ -116,15 +127,13 @@ Logs are persisted in SQLite (`mydb.sqlite`) with the following schema:
 - Aggregation functions (`stats count()`, `sum()`, `avg()`, etc.)
 - `parse` command for field extraction
 - Multi-log-group queries (only single group per query)
-- Log stream tracking (streams are not stored, only log groups) 🚧
-- Full regex support (complex patterns approximated with SQL LIKE) 🚧
+- Full regex support (complex patterns approximated with SQL LIKE)
 - Authentication/authorization
 - Encryption
 
 **Behavioral Differences:**
 - `CreateLogGroup` and `CreateLogStream` are no-ops (always succeed)
 - Query lifecycle timing is configurable but simplified
-- Error handing ⚠️ 🚧
 
 ## Running Tests
 
