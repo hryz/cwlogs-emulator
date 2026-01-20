@@ -4,6 +4,9 @@ import {
     type CreateLogGroupRequest,
     createLogStreamHeader,
     type CreateLogStreamRequest,
+    describeLogGroupsHeader,
+    type DescribeLogGroupsRequest,
+    type DescribeLogGroupsResponse,
     type EmptyResponse,
     getQueryResultsHeader,
     type GetQueryResultsRequest,
@@ -107,6 +110,10 @@ interface Query {
     created_at: number
 }
 
+interface LogGroup {
+    log_group: string
+}
+
 // Latency configuration for query lifecycle emulation (in milliseconds)
 const QUERY_LATENCY = {
     scheduledDurationMs: parseInt(process.env.QUERY_SCHEDULED_MS ?? "100"),
@@ -139,9 +146,24 @@ const handlers = {
     },
 
     // read
+    [describeLogGroupsHeader]: (req: DescribeLogGroupsRequest): DescribeLogGroupsResponse => {
+        // todo: filter by prefix if provided
+        const groups = db.query("SELECT log_group FROM logs GROUP BY log_group ORDER BY log_group ASC").all() as LogGroup[] | undefined
+        return {
+            logGroups: groups?.map(g => ({
+                logGroupName: g.log_group,
+                logGroupArn: `arn:aws:logs:us-east-1:123456789012:log-group:${g.log_group}`,
+                arn: `arn:aws:logs:us-east-1:123456789012:log-group:${g.log_group}`,
+            })) ?? [],
+        }
+    },
     [startQueryHeader]: (req: StartQueryRequest): StartQueryResponse => {
         const id = uuid()
-        const group = req.logGroupName ?? req.logGroupNames?.[0] ?? req.logGroupIdentifiers?.[0] ?? "unknown";
+        const parseArn = (arn: string) => arn.split(":")[6]
+        const group = req.logGroupName
+            ?? req.logGroupNames?.[0]
+            ?? parseArn(req.logGroupIdentifiers?.[0]!!)
+            ?? "unknown";
         const createdAt = Date.now()
         db.run(`INSERT INTO queries (id, log_group, start_time, end_time, query_string, sql_query, status, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -171,7 +193,7 @@ const handlers = {
             return {
                 status: "Scheduled",
                 results: [],
-                statistics: { bytesScanned: 0, recordsMatched: 0, recordsScanned: 0 },
+                statistics: {bytesScanned: 0, recordsMatched: 0, recordsScanned: 0},
             }
         }
 
@@ -179,7 +201,7 @@ const handlers = {
             return {
                 status: "Running",
                 results: [],
-                statistics: { bytesScanned: 0, recordsMatched: 0, recordsScanned: 0 },
+                statistics: {bytesScanned: 0, recordsMatched: 0, recordsScanned: 0},
             }
         }
 
@@ -216,6 +238,7 @@ function makeResponseHeaders() {
 }
 
 const server = Bun.serve({
+    port: 3001,
     routes: {
         "/": {
             POST: async req => {

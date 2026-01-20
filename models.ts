@@ -96,3 +96,35 @@ export interface PutLogEventsResponse {
         tooOldLogEventEndIndex: number
     }
 }
+
+export const describeLogGroupsHeader = "Logs_20140328.DescribeLogGroups"
+export type LogGroupClass = 'STANDARD' | 'INFREQUENT_ACCESS' | 'DELIVERY'
+export interface DescribeLogGroupsRequest {
+    accountIdentifiers?: [string],
+    includeLinkedAccounts?: boolean,
+    limit?: number,
+    logGroupClass?: LogGroupClass,
+    logGroupIdentifiers?: [string],
+    logGroupNamePattern?: string,
+    logGroupNamePrefix?: string,
+    nextToken?: string
+}
+
+export interface DescribeLogGroupsResponse {
+    logGroups:
+        {
+            arn: string,
+            creationTime?: number,
+            dataProtectionStatus?: string,
+            deletionProtectionEnabled?: boolean,
+            inheritedProperties?: [string],
+            kmsKeyId?: string,
+            logGroupArn?: string,
+            logGroupClass?: LogGroupClass,
+            logGroupName: string,
+            metricFilterCount?: number,
+            retentionInDays?: number,
+            storedBytes?: number
+        }[],
+    nextToken?: string
+}
