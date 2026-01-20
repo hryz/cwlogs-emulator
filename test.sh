@@ -107,6 +107,25 @@ run_query_with_stream "Filter by @logStream (stream-1)" 'fields @message, @logSt
 run_query_with_stream "Filter by @logStream (stream-2)" 'fields @message, @logStream | filter @logStream = "stream-2"'
 
 echo ""
+echo "=== JSON FIELD QUERIES ==="
+
+echo "--- Putting JSON log events ---"
+aws logs put-log-events \
+  --log-group-name log-group-1 \
+  --log-stream-name stream-1 \
+  --endpoint-url $ENDPOINT \
+  --log-events \
+  'timestamp=1587488536000,message="{\"userId\": \"user1\", \"action\": \"login\", \"duration\": 150}"' \
+  'timestamp=1587488537000,message="{\"userId\": \"user2\", \"action\": \"logout\", \"duration\": 50}"' \
+  'timestamp=1587488538000,message="{\"userId\": \"user1\", \"action\": \"purchase\", \"user\": {\"profile\": {\"name\": \"John\"}}}"'
+
+run_query "JSON field in fields" "fields userId, action"
+run_query "Filter by JSON field" 'fields userId, action | filter userId = "user1"'
+run_query "Filter by nested JSON field" 'fields @message | filter user.profile.name = "John"'
+run_query "Mixed @ and JSON fields" "fields @message, userId, @timestamp | filter action = \"login\""
+run_query "JSON field with comparison" "fields userId, duration | filter duration > 100"
+
+echo ""
 echo "=== ERROR HANDLING ==="
 
 echo ""

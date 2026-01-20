@@ -32,6 +32,19 @@ The emulator supports a subset of CloudWatch Logs Insights syntax:
 - `@logStream` - Log stream name
 - `@ptr` - Unique pointer to log record
 
+**JSON Fields:**
+- Bare field names query JSON properties: `userId`, `action`
+- Nested fields use dot notation: `user.profile.name`
+- Non-JSON logs are silently excluded when filtering on JSON fields
+
+**Example JSON Queries:**
+```
+fields userId, action, @timestamp
+filter userId = "123"
+filter user.profile.name = "John" and action = "login"
+fields duration | filter duration > 100
+```
+
 **Filter Operators:**
 - Comparison: `=`, `!=`, `<`, `>`, `<=`, `>=`
 - String matching: `like`, `not like`
@@ -127,9 +140,8 @@ The emulator returns AWS-compatible error responses:
 - Aggregation functions (`stats count()`, `sum()`, `avg()`, etc.)
 - `parse` command for field extraction
 - Multi-log-group queries (only single group per query)
-- Full regex support (complex patterns approximated with SQL LIKE)
+- JSON array querying (e.g., `"error" in tags`)
 - Authentication/authorization
-- Encryption
 
 **Behavioral Differences:**
 - `CreateLogGroup` and `CreateLogStream` are no-ops (always succeed)

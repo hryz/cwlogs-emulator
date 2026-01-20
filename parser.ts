@@ -548,8 +548,42 @@ function mapField(field: string, validate = false): string {
                 return field.slice(1)
             }
             // Custom field - extract from JSON if message is JSON
-            return `json_extract(message, '$.${field}')`
+            // Use CASE to avoid json_extract error on non-JSON messages
+            return `CASE WHEN json_valid(message) THEN json_extract(message, '$.${field}') END`
     }
+}
+
+function containsJsonField(expr: Expression): boolean {
+    switch (expr.type) {
+        case 'field':
+            return !expr.name.startsWith('@')
+        case 'binary':
+            return containsJsonField(expr.left) || containsJsonField(expr.right)
+        case 'unary':
+            return containsJsonField(expr.operand)
+        default:
+            return false
+    }
+}
+
+function getJsonFields(expr: Expression): string[] {
+    const fields: string[] = []
+    function collect(e: Expression) {
+        switch (e.type) {
+            case 'field':
+                if (!e.name.startsWith('@')) fields.push(e.name)
+                break
+            case 'binary':
+                collect(e.left)
+                collect(e.right)
+                break
+            case 'unary':
+                collect(e.operand)
+                break
+        }
+    }
+    collect(expr)
+    return fields
 }
 
 function expressionToSQL(expr: Expression): string {
@@ -615,17 +649,22 @@ function expressionToSQL(expr: Expression): string {
                     // Regex match - use LIKE as approximation
                     return `${left} LIKE ${right}`
                 case '=':
-                    return `${left} = ${right}`
                 case '!=':
-                    return `${left} != ${right}`
                 case '<':
-                    return `${left} < ${right}`
                 case '>':
-                    return `${left} > ${right}`
                 case '<=':
-                    return `${left} <= ${right}`
-                case '>=':
-                    return `${left} >= ${right}`
+                case '>=': {
+                    const baseExpr = `${left} ${expr.operator} ${right}`
+                    // Add NULL checks for JSON fields (also validates JSON)
+                    const jsonFields = getJsonFields(expr)
+                    if (jsonFields.length > 0) {
+                        const nullChecks = jsonFields
+                            .map(f => `CASE WHEN json_valid(message) THEN json_extract(message, '$.${f}') END IS NOT NULL`)
+                            .join(' AND ')
+                        return `(${baseExpr} AND ${nullChecks})`
+                    }
+                    return baseExpr
+                }
                 default:
                     throw new Error(`Unknown operator: ${expr.operator}`)
             }
