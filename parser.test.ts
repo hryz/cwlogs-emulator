@@ -4,12 +4,17 @@ import { parseQuery, toSQL } from "./parser";
 describe("parseQuery", () => {
   test("parses fields command with @-prefixed fields", () => {
     const result = parseQuery("fields @message, @timestamp");
-    expect(result.selectFields).toEqual(["@message", "@timestamp"]);
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: '@message' }, alias: null },
+      { expression: { type: 'field', name: '@timestamp' }, alias: null }
+    ]);
   });
 
   test("parses filter with like operator", () => {
     const result = parseQuery('fields @message | filter @message like "error"');
-    expect(result.selectFields).toEqual(["@message"]);
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: '@message' }, alias: null }
+    ]);
     expect(result.whereClause).toContain("LIKE");
   });
 
@@ -40,7 +45,10 @@ describe("toSQL", () => {
 describe("JSON fields", () => {
   test("parses bare field name as JSON field", () => {
     const result = parseQuery("fields userId, action");
-    expect(result.selectFields).toEqual(["userId", "action"]);
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: 'userId' }, alias: null },
+      { expression: { type: 'field', name: 'action' }, alias: null }
+    ]);
   });
 
   test("generates SQL with json_extract for JSON fields", () => {
@@ -66,7 +74,9 @@ describe("JSON fields", () => {
 
   test("parses nested JSON field with dot notation", () => {
     const result = parseQuery("fields user.profile.name");
-    expect(result.selectFields).toEqual(["user.profile.name"]);
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: 'user.profile.name' }, alias: null }
+    ]);
   });
 
   test("generates SQL with nested json_extract path", () => {
@@ -85,18 +95,115 @@ describe("JSON fields", () => {
 
 describe("executeQuery with mixed logs", () => {
   test("documents expected SQL behavior for mixed log types", () => {
-    // This test documents the expected behavior:
-    // - JSON logs with matching field: included
-    // - JSON logs without field: excluded (NULL check fails)
-    // - Plain text logs: excluded (json_extract returns NULL)
-
     const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
     const sql = toSQL('fields userId | filter userId = "123"', ctx);
-
-    // The NULL check ensures non-JSON logs are excluded
     expect(sql).toContain("IS NOT NULL");
-
-    // The json_extract handles both JSON parsing and field extraction
     expect(sql).toContain("json_extract(message, '$.userId')");
+  });
+});
+
+describe("Field aliases", () => {
+  test("parses field with alias", () => {
+    const result = parseQuery("fields @timestamp as ts");
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: '@timestamp' }, alias: 'ts' }
+    ]);
+  });
+
+  test("parses multiple fields with mixed aliases", () => {
+    const result = parseQuery("fields @timestamp as ts, @message, userId as uid");
+    expect(result.selectFields).toEqual([
+      { expression: { type: 'field', name: '@timestamp' }, alias: 'ts' },
+      { expression: { type: 'field', name: '@message' }, alias: null },
+      { expression: { type: 'field', name: 'userId' }, alias: 'uid' }
+    ]);
+  });
+
+  test("generates SQL with alias", () => {
+    const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
+    const sql = toSQL("fields @timestamp as ts", ctx);
+    expect(sql).toContain('timestamp AS "ts"');
+  });
+});
+
+describe("Function calls", () => {
+  test("parses ltrim function", () => {
+    const result = parseQuery("fields ltrim(@log)");
+    expect(result.selectFields).toEqual([
+      {
+        expression: {
+          type: 'function',
+          name: 'ltrim',
+          args: [{ type: 'field', name: '@log' }]
+        },
+        alias: null
+      }
+    ]);
+  });
+
+  test("parses ltrim with alias", () => {
+    const result = parseQuery("fields ltrim(@log) as log_name");
+    expect(result.selectFields).toEqual([
+      {
+        expression: {
+          type: 'function',
+          name: 'ltrim',
+          args: [{ type: 'field', name: '@log' }]
+        },
+        alias: 'log_name'
+      }
+    ]);
+  });
+
+  test("generates SQL for ltrim", () => {
+    const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
+    const sql = toSQL("fields ltrim(@log)", ctx);
+    expect(sql).toContain('ltrim(log_group) AS "expr1"');
+  });
+
+  test("generates SQL for ltrim with alias", () => {
+    const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
+    const sql = toSQL("fields ltrim(@log) as log_name", ctx);
+    expect(sql).toContain('ltrim(log_group) AS "log_name"');
+  });
+
+  test("generates expr1, expr2 for multiple unaliased functions", () => {
+    const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
+    const sql = toSQL("fields ltrim(@log), ltrim(@logStream)", ctx);
+    expect(sql).toContain('ltrim(log_group) AS "expr1"');
+    expect(sql).toContain('ltrim(log_stream) AS "expr2"');
+  });
+});
+
+describe("Grafana query pattern", () => {
+  test("parses full Grafana query", () => {
+    const query = `fields @timestamp, ltrim(@log) as __log__grafana_internal__, ltrim(@logStream) as __logstream__grafana_internal__`;
+    const result = parseQuery(query);
+
+    expect(result.selectFields.length).toBe(3);
+    expect(result.selectFields[0]).toEqual({
+      expression: { type: 'field', name: '@timestamp' },
+      alias: null
+    });
+    expect(result.selectFields[1]).toEqual({
+      expression: { type: 'function', name: 'ltrim', args: [{ type: 'field', name: '@log' }] },
+      alias: '__log__grafana_internal__'
+    });
+    expect(result.selectFields[2]).toEqual({
+      expression: { type: 'function', name: 'ltrim', args: [{ type: 'field', name: '@logStream' }] },
+      alias: '__logstream__grafana_internal__'
+    });
+  });
+
+  test("generates correct SQL for Grafana query", () => {
+    const ctx = { logGroup: "test-group", startTime: 1000, endTime: 2000 };
+    const query = `fields @timestamp, ltrim(@log) as __log__grafana_internal__, ltrim(@logStream) as __logstream__grafana_internal__ | sort @timestamp desc | limit 20`;
+    const sql = toSQL(query, ctx);
+
+    expect(sql).toContain('timestamp AS "@timestamp"');
+    expect(sql).toContain('ltrim(log_group) AS "__log__grafana_internal__"');
+    expect(sql).toContain('ltrim(log_stream) AS "__logstream__grafana_internal__"');
+    expect(sql).toContain('ORDER BY timestamp DESC');
+    expect(sql).toContain('LIMIT 20');
   });
 });

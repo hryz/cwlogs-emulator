@@ -147,8 +147,19 @@ const handlers = {
 
     // read
     [describeLogGroupsHeader]: (req: DescribeLogGroupsRequest): DescribeLogGroupsResponse => {
-        // todo: filter by prefix if provided
-        const groups = db.query("SELECT log_group FROM logs GROUP BY log_group ORDER BY log_group ASC").all() as LogGroup[] | undefined
+        let sql = "SELECT log_group FROM logs"
+        const params: any[] = []
+
+        if (req.logGroupNamePrefix) {
+            sql += " WHERE log_group LIKE ?"
+            params.push(`${req.logGroupNamePrefix}%`)
+        }
+
+        sql += " GROUP BY log_group ORDER BY log_group ASC"
+
+        const stmt = db.prepare(sql)
+        const groups = stmt.all(...params) as LogGroup[]
+
         return {
             logGroups: groups?.map(g => ({
                 logGroupName: g.log_group,

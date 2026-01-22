@@ -24,11 +24,11 @@ fields
 
 ## Missing features
 - [x] Describe Log Groups API
-- [ ] Support `ltrim` function in the parser
-- [ ] Support field aliases in the parser
-- [ ] Support filtering by prefix if provided in escribeLogGroups API
+- [x] Support `ltrim` function in the parser
+- [x] Support field aliases in the parser
+- [x] Support filtering by prefix if provided in DescribeLogGroups API
 
-## Staring Grafana locally
+## Starting Grafana locally
 ```shell
 docker pull grafana/grafana
 docker run -d --name=grafana -p 3000:3000 grafana/grafana
@@ -39,5 +39,5 @@ docker run -d --name=grafana -p 3000:3000 grafana/grafana
 - Use `Access key and secret key` as Auth Provider
 
 ## Misc To do
-- [ ] Update integration tests to use Epoch in sec instead of ms
-- [ ] Update integration tests to use port 3001 (to avoid clash with Grafana port)
+- [x] Update integration tests to use Epoch in sec instead of ms
+- [x] Update integration tests to use port 3001 (to avoid clash with Grafana port)

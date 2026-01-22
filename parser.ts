@@ -32,7 +32,7 @@ interface Token {
 
 interface FieldsCommand {
     type: 'fields'
-    fields: string[]
+    fields: AliasedField[]
 }
 
 interface FilterCommand {
@@ -61,6 +61,7 @@ type Expression =
     | NumberLiteral
     | RegexLiteral
     | ArrayLiteral
+    | FunctionCall
 
 interface BinaryExpression {
     type: 'binary'
@@ -100,11 +101,22 @@ interface ArrayLiteral {
     values: Expression[]
 }
 
+interface FunctionCall {
+    type: 'function'
+    name: string
+    args: Expression[]
+}
+
+interface AliasedField {
+    expression: Expression
+    alias: string | null
+}
+
 // ============================================================================
 // Tokenizer
 // ============================================================================
 
-const KEYWORDS = new Set(['fields', 'filter', 'sort', 'limit', 'asc', 'desc', 'and', 'or', 'not', 'like', 'in'])
+const KEYWORDS = new Set(['fields', 'filter', 'sort', 'limit', 'asc', 'desc', 'and', 'or', 'not', 'like', 'in', 'as'])
 
 function tokenize(query: string): Token[] {
     const tokens: Token[] = []
@@ -335,14 +347,54 @@ class Parser {
 
     private parseFields(): FieldsCommand {
         this.consume('KEYWORD') // 'fields'
-        const fields: string[] = []
+        const fields: AliasedField[] = []
 
         while (this.peek() && this.peek()!.type !== 'PIPE') {
             const token = this.peek()
-            if (token?.type === 'FIELD' || token?.type === 'IDENTIFIER') {
-                fields.push(this.consume().value)
-            } else if (token?.type === 'COMMA') {
+
+            if (token?.type === 'COMMA') {
                 this.consume('COMMA')
+                continue
+            }
+
+            if (token?.type === 'FIELD' || token?.type === 'IDENTIFIER') {
+                let expression: Expression
+                const name = this.consume().value
+
+                // Check if this is a function call
+                if (this.peek()?.type === 'LPAREN') {
+                    this.consume('LPAREN')
+                    const args: Expression[] = []
+
+                    // Parse arguments
+                    while (this.peek() && this.peek()!.type !== 'RPAREN') {
+                        const argToken = this.peek()
+                        if (argToken?.type === 'FIELD' || argToken?.type === 'IDENTIFIER') {
+                            args.push({ type: 'field', name: this.consume().value })
+                        } else if (argToken?.type === 'COMMA') {
+                            this.consume('COMMA')
+                        } else {
+                            break
+                        }
+                    }
+
+                    this.consume('RPAREN')
+                    expression = { type: 'function', name, args }
+                } else {
+                    expression = { type: 'field', name }
+                }
+
+                // Check for alias
+                let alias: string | null = null
+                if (this.peek()?.type === 'KEYWORD' && this.peek()!.value === 'as') {
+                    this.consume('KEYWORD') // 'as'
+                    const aliasToken = this.peek()
+                    if (aliasToken?.type === 'IDENTIFIER' || aliasToken?.type === 'FIELD') {
+                        alias = this.consume().value
+                    }
+                }
+
+                fields.push({ expression, alias })
             } else {
                 break
             }
@@ -675,11 +727,13 @@ function expressionToSQL(expr: Expression): string {
                 return `NOT (${operand})`
             }
             throw new Error(`Unknown unary operator: ${expr.operator}`)
+        default:
+            throw new Error(`Unknown expression type: ${expr.type}`)
     }
 }
 
 export interface ParsedQuery {
-    selectFields: string[]
+    selectFields: AliasedField[]
     whereClause: string
     orderBy: string | null
     orderDirection: 'ASC' | 'DESC'
@@ -691,7 +745,11 @@ export function parseQuery(queryString: string): ParsedQuery {
     const parser = new Parser(tokens)
     const commands = parser.parse()
 
-    let selectFields: string[] = ['@message', '@timestamp']
+    // Default fields with new structure
+    let selectFields: AliasedField[] = [
+        { expression: { type: 'field', name: '@message' }, alias: null },
+        { expression: { type: 'field', name: '@timestamp' }, alias: null }
+    ]
     let whereConditions: string[] = []
     let orderBy: string | null = null
     let orderDirection: 'ASC' | 'DESC' = 'ASC'
@@ -724,13 +782,40 @@ export function parseQuery(queryString: string): ParsedQuery {
     }
 }
 
+function expressionToSelectSQL(expr: Expression): string {
+    if (expr.type === 'field') {
+        return mapField(expr.name)
+    }
+    if (expr.type === 'function') {
+        if (expr.name === 'ltrim') {
+            const arg = expr.args[0]
+            if (arg?.type === 'field') {
+                return `ltrim(${mapField(arg.name)})`
+            }
+        }
+        throw new Error(`Unknown function: ${expr.name}`)
+    }
+    throw new Error(`Cannot use ${expr.type} in SELECT`)
+}
+
 export function toSQL(queryString: string, ctx: QueryContext): string {
     const parsed = parseQuery(queryString)
 
-    // Build SELECT clause
+    // Build SELECT clause - track function expression index for default aliases
+    let funcExprIndex = 0
     const selectCols = parsed.selectFields.map(f => {
-        const col = mapField(f)
-        return `${col} AS "${f}"`
+        const col = expressionToSelectSQL(f.expression)
+        let alias: string
+        if (f.alias) {
+            alias = f.alias
+        } else if (f.expression.type === 'function') {
+            alias = `expr${++funcExprIndex}`
+        } else if (f.expression.type === 'field') {
+            alias = f.expression.name
+        } else {
+            alias = `expr${++funcExprIndex}`
+        }
+        return `${col} AS "${alias}"`
     }).join(', ')
 
     // Build WHERE clause
@@ -760,13 +845,22 @@ export function executeQuery(
 
     const rows = db.query(sql).all() as Record<string, any>[]
 
+    // Build alias list matching SELECT order
+    let funcExprIndex = 0
+    const aliases = parsed.selectFields.map(f => {
+        if (f.alias) return f.alias
+        if (f.expression.type === 'function') return `expr${++funcExprIndex}`
+        if (f.expression.type === 'field') return f.expression.name
+        return `expr${++funcExprIndex}`
+    })
+
     return rows.map(row => {
         const result: { field: string; value: string }[] = []
 
-        for (const field of parsed.selectFields) {
-            const value = row[field]
+        for (const alias of aliases) {
+            const value = row[alias]
             if (value !== undefined && value !== null) {
-                result.push({ field, value: String(value) })
+                result.push({ field: alias, value: String(value) })
             }
         }
 

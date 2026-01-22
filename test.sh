@@ -2,7 +2,7 @@
 # CloudWatch Logs Insights Emulator - Integration Tests
 # Run: bash test.sh
 
-ENDPOINT="http://localhost:3000"
+ENDPOINT="http://localhost:3001"
 
 echo "=== WRITE OPERATIONS ==="
 
@@ -28,9 +28,9 @@ aws logs put-log-events \
   --log-stream-name stream-1 \
   --endpoint-url $ENDPOINT \
   --log-events \
-  timestamp=1587488531000,message=hello1 \
-  timestamp=1587488532000,message="hello2 with error" \
-  timestamp=1587488533000,message=hello3
+  timestamp=1587488531,message=hello1 \
+  timestamp=1587488532,message="hello2 with error" \
+  timestamp=1587488533,message=hello3
 
 echo "--- Putting log events to stream-2 ---"
 aws logs put-log-events \
@@ -38,8 +38,8 @@ aws logs put-log-events \
   --log-stream-name stream-2 \
   --endpoint-url $ENDPOINT \
   --log-events \
-  timestamp=1587488534000,message="ERROR: connection failed" \
-  timestamp=1587488535000,message="WARNING: slow query"
+  timestamp=1587488534,message="ERROR: connection failed" \
+  timestamp=1587488535,message="WARNING: slow query"
 
 echo ""
 echo "=== READ OPERATIONS ==="
@@ -51,8 +51,8 @@ run_query() {
   echo ""
   echo "--- $name ---"
   QUERY_ID=$(aws logs start-query \
-    --start-time 1587488530000 \
-    --end-time 1587488540000 \
+    --start-time 1587488530 \
+    --end-time 1587488540 \
     --log-group-name log-group-1 \
     --query-string "$query_string" \
     --endpoint-url $ENDPOINT \
@@ -70,13 +70,13 @@ run_query "Limit results" "fields @message | limit 2"
 # Filter operators
 run_query "Filter with like" 'fields @message | filter @message like "error"'
 run_query "Filter with not like" 'fields @message | filter @message not like "error"'
-run_query "Filter with equality" "fields @message | filter @timestamp = 1587488531000"
-run_query "Filter with greater than" "fields @message | filter @timestamp > 1587488533000"
+run_query "Filter with equality" "fields @message | filter @timestamp = 1587488531"
+run_query "Filter with greater than" "fields @message | filter @timestamp > 1587488533"
 run_query "Filter with regex" 'fields @message | filter @message =~ /hello.*/'
-run_query "Filter with IN" "fields @message | filter @timestamp in [1587488531000, 1587488533000]"
+run_query "Filter with IN" "fields @message | filter @timestamp in [1587488531, 1587488533]"
 
 # Logical operators
-run_query "Filter with AND" 'fields @message | filter @message like "hello" and @timestamp >= 1587488532000'
+run_query "Filter with AND" 'fields @message | filter @message like "hello" and @timestamp >= 1587488532'
 run_query "Filter with OR" 'fields @message | filter @message like "ERROR" or @message like "WARNING"'
 
 # Combined clauses
@@ -92,8 +92,8 @@ run_query_with_stream() {
   echo ""
   echo "--- $name ---"
   QUERY_ID=$(aws logs start-query \
-    --start-time 1587488530000 \
-    --end-time 1587488540000 \
+    --start-time 1587488530 \
+    --end-time 1587488540 \
     --log-group-name log-group-1 \
     --query-string "$query_string" \
     --endpoint-url $ENDPOINT \
@@ -115,9 +115,9 @@ aws logs put-log-events \
   --log-stream-name stream-1 \
   --endpoint-url $ENDPOINT \
   --log-events \
-  'timestamp=1587488536000,message="{\"userId\": \"user1\", \"action\": \"login\", \"duration\": 150}"' \
-  'timestamp=1587488537000,message="{\"userId\": \"user2\", \"action\": \"logout\", \"duration\": 50}"' \
-  'timestamp=1587488538000,message="{\"userId\": \"user1\", \"action\": \"purchase\", \"user\": {\"profile\": {\"name\": \"John\"}}}"'
+  'timestamp=1587488536,message="{\"userId\": \"user1\", \"action\": \"login\", \"duration\": 150}"' \
+  'timestamp=1587488537,message="{\"userId\": \"user2\", \"action\": \"logout\", \"duration\": 50}"' \
+  'timestamp=1587488538,message="{\"userId\": \"user1\", \"action\": \"purchase\", \"user\": {\"profile\": {\"name\": \"John\"}}}"'
 
 run_query "JSON field in fields" "fields userId, action"
 run_query "Filter by JSON field" 'fields userId, action | filter userId = "user1"'
@@ -135,8 +135,8 @@ aws logs get-query-results --query-id "non-existent-query-id" --endpoint-url $EN
 echo ""
 echo "--- MalformedQueryException (invalid syntax) ---"
 QUERY_ID=$(aws logs start-query \
-  --start-time 1587488530000 \
-  --end-time 1587488540000 \
+  --start-time 1587488530 \
+  --end-time 1587488540 \
   --log-group-name log-group-1 \
   --query-string "fields @message ^^^" \
   --endpoint-url $ENDPOINT \
@@ -148,7 +148,7 @@ echo ""
 echo "=== LIFECYCLE EMULATION ==="
 echo "Start the server with: QUERY_SCHEDULED_MS=500 QUERY_RUNNING_MS=500 bun run index.ts"
 echo "Then run this to see lifecycle transitions:"
-echo '  QUERY_ID=$(aws logs start-query --start-time 1587488530000 --end-time 1587488540000 --log-group-name log-group-1 --query-string "fields @message" --endpoint-url '$ENDPOINT' --output text --query queryId)'
+echo '  QUERY_ID=$(aws logs start-query --start-time 1587488530 --end-time 1587488540 --log-group-name log-group-1 --query-string "fields @message" --endpoint-url '$ENDPOINT' --output text --query queryId)'
 echo '  aws logs get-query-results --query-id $QUERY_ID --endpoint-url '$ENDPOINT' | jq .status  # Should show Scheduled/Running'
 echo '  sleep 1.2'
 echo '  aws logs get-query-results --query-id $QUERY_ID --endpoint-url '$ENDPOINT' | jq .status  # Should show Complete'
@@ -156,8 +156,8 @@ echo '  aws logs get-query-results --query-id $QUERY_ID --endpoint-url '$ENDPOIN
 echo ""
 echo "=== STOP QUERY ==="
 QUERY_ID=$(aws logs start-query \
-  --start-time 1587488530000 \
-  --end-time 1587488540000 \
+  --start-time 1587488530 \
+  --end-time 1587488540 \
   --log-group-name log-group-1 \
   --query-string "fields @message" \
   --endpoint-url $ENDPOINT \
